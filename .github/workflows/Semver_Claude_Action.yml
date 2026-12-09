@@ -16,11 +16,36 @@ on:
         default: >-
           public/protected types and members in packaged assemblies,
           HTTP/gRPC contracts, and configuration schema.
+      branch:
+        description: >-
+          Branch the release commit is pushed to. Defaults to the branch that
+          triggered the caller (github.ref_name).
+        type: string
+        required: false
+        default: ''
     secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: Claude Code OAuth token. Pass this or ANTHROPIC_API_KEY.
+        required: false
       ANTHROPIC_API_KEY:
-        required: true
+        description: Anthropic API key. Pass this or CLAUDE_CODE_OAUTH_TOKEN.
+        required: false
       RELEASE_BOT_TOKEN:
+        description: Token used to check out and push; needs bypass on a protected branch.
         required: true
+    outputs:
+      bump:
+        description: "major, minor, patch or none"
+        value: ${{ jobs.bump.outputs.bump }}
+      version:
+        description: Version after this run (X.Y.Z). Equals the previous version when bump is none.
+        value: ${{ jobs.bump.outputs.version }}
+      tag:
+        description: Tag pushed by this run (vX.Y.Z), or empty when bump is none.
+        value: ${{ jobs.bump.outputs.tag }}
+      released:
+        description: "'true' when a new tag was pushed, otherwise 'false'."
+        value: ${{ jobs.bump.outputs.released }}
 
 concurrency:
   group: version-bump
@@ -34,11 +59,26 @@ jobs:
   bump:
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
     runs-on: ubuntu-latest
+    outputs:
+      bump: ${{ steps.result.outputs.bump }}
+      version: ${{ steps.result.outputs.version }}
+      tag: ${{ steps.result.outputs.tag }}
+      released: ${{ steps.result.outputs.released }}
     steps:
+      - name: Check Claude credentials
+        env:
+          HAS_OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+          HAS_API_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+        run: |
+          if [ "$HAS_OAUTH" != "true" ] && [ "$HAS_API_KEY" != "true" ]; then
+            echo "::error::Pass either the CLAUDE_CODE_OAUTH_TOKEN or the ANTHROPIC_API_KEY secret."
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.RELEASE_BOT_TOKEN }}   # needs bypass on protected main
+          token: ${{ secrets.RELEASE_BOT_TOKEN }}   # needs bypass on protected branch
 
       - name: Find last release
         id: last
@@ -53,6 +93,7 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           prompt: |
             Current version: ${{ steps.last.outputs.version || '0.0.0' }}
             Examine all changes in ${{ steps.last.outputs.base }}..HEAD using git log and git diff.
@@ -69,18 +110,29 @@ jobs:
             --json-schema '{"type":"object","properties":{"bump":{"type":"string","enum":["major","minor","patch","none"]},"rationale":{"type":"string"}},"required":["bump","rationale"]}'
 
       - name: Apply version and push
-        if: fromJSON(steps.semver.outputs.structured_output).bump != 'none'
+        id: result
         env:
           BUMP: ${{ fromJSON(steps.semver.outputs.structured_output).bump }}
           RATIONALE: ${{ fromJSON(steps.semver.outputs.structured_output).rationale }}
           CUR: ${{ steps.last.outputs.version || '0.0.0' }}
           VERSION_FILE: ${{ inputs.version-file }}
+          BRANCH: ${{ inputs.branch || github.ref_name }}
         run: |
+          echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
+          if [ "$BUMP" = "none" ]; then
+            echo "version=$CUR" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "released=false" >> "$GITHUB_OUTPUT"
+            echo "No release: $RATIONALE"
+            exit 0
+          fi
+
           IFS=. read -r MA MI PA <<< "$CUR"
           case "$BUMP" in
             major) MA=$((MA+1)); MI=0; PA=0 ;;
             minor) MI=$((MI+1)); PA=0 ;;
             patch) PA=$((PA+1)) ;;
+            *) echo "::error::Unexpected bump value '$BUMP'"; exit 1 ;;
           esac
           NEW="$MA.$MI.$PA"
           git config user.name  "release-bot"
@@ -90,9 +142,13 @@ jobs:
             sed -i -E "s|<Version>[^<]*</Version>|<Version>$NEW</Version>|" "$VERSION_FILE"
             git commit -am "chore(release): v$NEW [skip ci]" -m "$RATIONALE"
             git tag -a "v$NEW" -m "$RATIONALE"
-            git push origin HEAD:main "v$NEW"
+            git push origin "HEAD:refs/heads/$BRANCH" "v$NEW"
           else
             # Tag-versioned repo (e.g. MinVer): no file to edit, push the tag only
             git tag -a "v$NEW" -m "$RATIONALE"
             git push origin "v$NEW"
           fi
+
+          echo "version=$NEW" >> "$GITHUB_OUTPUT"
+          echo "tag=v$NEW" >> "$GITHUB_OUTPUT"
+          echo "released=true" >> "$GITHUB_OUTPUT"
