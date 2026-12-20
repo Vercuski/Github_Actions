@@ -117,7 +117,17 @@ jobs:
           CUR: ${{ steps.last.outputs.version || '0.0.0' }}
           VERSION_FILE: ${{ inputs.version-file }}
           BRANCH: ${{ inputs.branch || github.ref_name }}
+          PUSH_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
         run: |
+          # claude-code-action swaps in its own GitHub App token for git and revokes it when the
+          # step ends, so log in again with RELEASE_BOT_TOKEN before pushing.
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          git config --local --unset-all credential.helper || true
+          git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $AUTH"
+
           echo "bump=$BUMP" >> "$GITHUB_OUTPUT"
           if [ "$BUMP" = "none" ]; then
             echo "version=$CUR" >> "$GITHUB_OUTPUT"
