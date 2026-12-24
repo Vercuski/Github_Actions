@@ -161,7 +161,13 @@ jobs:
             sed -i -E "s|<Version>[^<]*</Version>|<Version>$NEW</Version>|" "$VERSION_FILE"
             git commit -am "chore(release): v$NEW [skip ci]" -m "$RATIONALE"
             git tag -a "v$NEW" -m "$RATIONALE"
-            git push origin "HEAD:refs/heads/$BRANCH" "v$NEW"
+            # --atomic: if the branch moved since checkout (another merge landed), push neither the
+            # commit nor the tag. A non-atomic push could leave the tag behind on a commit that is
+            # not on the branch, and every later run would then fail with "tag already exists".
+            if ! git push --atomic origin "HEAD:refs/heads/$BRANCH" "v$NEW"; then
+              echo "::error::$BRANCH moved while this run was going (another merge landed). Nothing was pushed; run the release again from the new $BRANCH."
+              exit 1
+            fi
           else
             # Tag-versioned repo (e.g. MinVer): no file to edit, push the tag only
             git tag -a "v$NEW" -m "$RATIONALE"
