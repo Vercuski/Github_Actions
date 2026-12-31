@@ -1,0 +1,39 @@
+name: Documentation update tests
+on:
+  pull_request:
+    paths:
+      - docs-update/**
+      - .github/workflows/Docs_Update_*.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      VENV: ${{ github.workspace }}/../venv
+      NODE_TOOLS: ${{ github.workspace }}/../node-tools
+      LANGUAGES_FOUND: '["python","c","cpp","java","csharp","javascript","rust"]'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: bash docs-update/install.sh
+      - run: |
+          "$VENV/bin/pip" install -q pytest==9.2.0
+          "$VENV/bin/python" -m pytest docs-update/tests -v
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: sample-documents
+          path: ${{ runner.temp }}/sample-documents
+          if-no-files-found: ignore
